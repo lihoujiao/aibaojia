@@ -21,7 +21,7 @@ export const PHONES = {
   service: "13800000005",
 };
 
-export async function tempDb(): Promise<{ cleanup: () => Promise<void> }> {
+export async function tempDb(options?: { seed?: boolean }): Promise<{ cleanup: () => Promise<void> }> {
   const name = `quote_test_${randomBytes(4).toString("hex")}`;
   const admin = new Client({ connectionString: adminUrl });
   await admin.connect();
@@ -31,7 +31,7 @@ export async function tempDb(): Promise<{ cleanup: () => Promise<void> }> {
   await closePool();
   resetReady();
   await migrate();
-  await seed();
+  if (options?.seed !== false) await seed();
   return {
     async cleanup() {
       await closePool();

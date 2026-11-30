@@ -1,5 +1,6 @@
 import { one, exec } from "./db";
 import { createProduct, createQuote, createSku, ensureCommission, getActorByPhone, receiveInbound } from "./domain";
+import { allowsDemoSeed } from "./launch-env";
 import { VIRTUAL_PHONES } from "./rules";
 
 async function must<T>(result: { ok: true; data: T } | { ok: false; message: string }, label: string): Promise<T> {
@@ -8,6 +9,7 @@ async function must<T>(result: { ok: true; data: T } | { ok: false; message: str
 }
 
 export async function seed(): Promise<void> {
+  if (!allowsDemoSeed()) return;
   const marker = await one<{ value: string }>( (await import("./db")).getPool(), "SELECT value FROM schema_meta WHERE key = 'demo_seed'");
   if (marker) return;
   const users = await one<{ c: string }>( (await import("./db")).getPool(), "SELECT COUNT(*)::text AS c FROM users");

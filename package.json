@@ -4,11 +4,11 @@
   "private": true,
   "scripts": {
     "build": "next build",
-    "dev": "DATABASE_URL=postgres://quoteapp@127.0.0.1:5432/quote_dev next dev --hostname 0.0.0.0 --port 43123",
-    "start": "DATABASE_URL=postgres://quoteapp@127.0.0.1:5432/quote_dev next start --hostname 0.0.0.0 --port 43123",
+    "dev": "tsx scripts/run-with-database.ts dev",
+    "start": "tsx scripts/run-with-database.ts start",
     "test": "PG_ADMIN_URL=postgres://quoteapp@127.0.0.1:5432/postgres OTP_DELIVERY=test NODE_ENV=development tsx --test --test-concurrency=1 tests/*.test.ts",
     "lint": "eslint",
-    "db:reset": "DATABASE_URL=postgres://quoteapp@127.0.0.1:5432/quote_dev tsx scripts/reset-db.ts"
+    "db:reset": "tsx scripts/run-with-database.ts reset"
   },
   "dependencies": {
     "@alicloud/dypnsapi20170525": "^2.0.0",
