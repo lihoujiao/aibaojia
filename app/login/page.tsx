@@ -1,14 +1,15 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ApiError, api } from "@/components/api";
-import { ErrorBlock } from "@/components/states";
+import { ErrorBlock, LoadingBlock } from "@/components/states";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { SMS_NOTE, STACK_NOTE, TARGET_DOMAIN_NOTE, VIRTUAL_PHONES } from "@/lib/rules";
+import { shouldEnterApp } from "@/lib/login-gate";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -17,6 +18,27 @@ export default function LoginPage() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [pending, setPending] = useState<"request" | "verify" | null>(null);
+  const [checkingSession, setCheckingSession] = useState(true);
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/me", { cache: "no-store", credentials: "same-origin" })
+      .then((response) => {
+        if (!active) return;
+        if (shouldEnterApp(response.status)) {
+          router.replace("/");
+          router.refresh();
+          return;
+        }
+        setCheckingSession(false);
+      })
+      .catch(() => {
+        if (active) setCheckingSession(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [router]);
 
   async function requestCode() {
     setPending("request");
@@ -46,6 +68,14 @@ export default function LoginPage() {
     } finally {
       setPending(null);
     }
+  }
+
+  if (checkingSession) {
+    return (
+      <div className="mx-auto max-w-lg px-4 py-6">
+        <LoadingBlock label="正在确认登录状态…" />
+      </div>
+    );
   }
 
   return (
