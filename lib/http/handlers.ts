@@ -21,6 +21,7 @@ import {
   updateCommission,
   updateUnitRatio,
 } from "../domain";
+import { decideMerchantApplication, listMerchantApplications, submitMerchantApplication } from "../merchant-applications";
 import { normalizePhone, requestOtp, verifyOtp } from "../otp";
 import { parseYuanToCents, parsePercentToBps } from "../pricing";
 import {
@@ -371,6 +372,35 @@ export async function handleMerchants(request: Request): Promise<Response> {
   const auth = await requireActor(request);
   if (!auth.ok) return auth.response;
   return fromResult(await listMerchants(auth.actor));
+}
+
+export async function handleSubmitMerchantApplication(request: Request): Promise<Response> {
+  await ready();
+  const body = await readBody(request);
+  if (body instanceof Response) return body;
+  return fromResult(
+    await submitMerchantApplication({
+      merchantName: body.merchantName,
+      contactName: body.contactName,
+      contactPhone: body.contactPhone,
+    }),
+  );
+}
+
+export async function handleListMerchantApplications(request: Request): Promise<Response> {
+  const auth = await requireActor(request);
+  if (!auth.ok) return auth.response;
+  return fromResult(await listMerchantApplications(auth.actor));
+}
+
+export async function handleDecideMerchantApplication(request: Request, id: string): Promise<Response> {
+  const auth = await requireActor(request);
+  if (!auth.ok) return auth.response;
+  const body = await readBody(request);
+  if (body instanceof Response) return body;
+  const decision = body.decision === "approve" || body.decision === "reject" ? body.decision : null;
+  if (!decision) return jsonError(400, "INVALID_INPUT", "请选择通过或驳回。");
+  return fromResult(await decideMerchantApplication(auth.actor, id, decision));
 }
 
 export async function handleGetCommission(request: Request): Promise<Response> {

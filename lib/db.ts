@@ -301,6 +301,29 @@ export async function migrate(db: Db = getPool()): Promise<void> {
     );
 
     CREATE INDEX IF NOT EXISTS ledger_sku_idx ON ledger (sku_id, created_at DESC);
+
+    -- 待确认：入驻申请。状态 pending / approved / rejected。通过后才写入商家和登录用户。
+    CREATE TABLE IF NOT EXISTS merchant_applications (
+      id text PRIMARY KEY,
+      merchant_name text NOT NULL,
+      contact_name text NOT NULL,
+      contact_phone text NOT NULL,
+      status text NOT NULL CHECK (status IN ('pending', 'approved', 'rejected')),
+      created_at timestamptz NOT NULL,
+      reviewed_at timestamptz,
+      reviewed_by text,
+      reviewed_by_name text,
+      merchant_id text REFERENCES merchants(id),
+      user_id text REFERENCES users(id)
+    );
+
+    -- 待确认：同一手机号同时只能有一条待审核申请。驳回后可以再提交。
+    CREATE UNIQUE INDEX IF NOT EXISTS merchant_applications_one_pending_phone
+      ON merchant_applications (contact_phone)
+      WHERE status = 'pending';
+
+    CREATE INDEX IF NOT EXISTS merchant_applications_created_idx
+      ON merchant_applications (created_at DESC);
   `);
   await db.query(`
     ALTER TABLE merchant_commission ADD COLUMN IF NOT EXISTS merchant_bps integer;

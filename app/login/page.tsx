@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ApiError, api } from "@/components/api";
 import { ErrorBlock } from "@/components/states";
@@ -78,6 +79,12 @@ export default function LoginPage() {
           {pending === "verify" ? "验证中…" : "登录"}
         </Button>
       </form>
+      <p className="mt-4 text-sm leading-6">
+        <Link href="/apply" className="text-[#146c43] underline underline-offset-2">
+          商家入驻申请
+        </Link>
+        <span className="text-[#5c6f64]">（路径 /apply 待确认，不用登录即可填写）</span>
+      </p>
       <section className="mt-4 rounded-xl bg-white p-4 text-sm leading-6 ring-1 ring-[#d5e3d8]">
         <p>自动化测试使用虚拟号码，不是真实联系人，当前环境也不会向它们发短信：</p>
         <ul className="mt-2 space-y-1">

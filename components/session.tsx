@@ -101,6 +101,8 @@ export function Shell({ children }: { children: React.ReactNode }) {
     );
   }
 
+  const links = session.user.role === "platform" ? [...LINKS, { href: "/applications", label: "入驻审核" }] : LINKS;
+
   return (
     <SessionContext.Provider value={session}>
       <div className="min-h-full">
@@ -119,8 +121,8 @@ export function Shell({ children }: { children: React.ReactNode }) {
             </div>
           </div>
           <nav className="mx-auto hidden max-w-5xl gap-2 px-4 pb-3 md:flex" aria-label="主导航">
-            {LINKS.map((link) => (
-              <NavLink key={link.href} href={link.href} active={pathname === link.href} />
+            {links.map((link) => (
+              <NavLink key={link.href} href={link.href} label={link.label} active={pathname === link.href} />
             ))}
           </nav>
         </header>
@@ -133,8 +135,8 @@ export function Shell({ children }: { children: React.ReactNode }) {
           className="fixed inset-x-0 bottom-0 z-20 flex gap-1 overflow-x-auto border-t border-[#d5e3d8] bg-white px-2 py-2 md:hidden"
           aria-label="主导航"
         >
-          {LINKS.map((link) => (
-            <NavLink key={link.href} href={link.href} active={pathname === link.href} compact />
+          {links.map((link) => (
+            <NavLink key={link.href} href={link.href} label={link.label} active={pathname === link.href} compact />
           ))}
         </nav>
       </div>
@@ -142,7 +144,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
   );
 }
 
-function NavLink({ href, active, compact = false }: { href: string; active: boolean; compact?: boolean }) {
+function NavLink({ href, label, active, compact = false }: { href: string; label: string; active: boolean; compact?: boolean }) {
   return (
     <Link
       href={href}
@@ -154,7 +156,7 @@ function NavLink({ href, active, compact = false }: { href: string; active: bool
         !compact && active ? "bg-white text-[#146c43] hover:bg-white" : "",
       )}
     >
-      {LINKS.find((link) => link.href === href)?.label}
+      {label}
     </Link>
   );
 }
