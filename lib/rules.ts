@@ -82,6 +82,22 @@ export const MERCHANT_ONBOARDING_NOTES = [
   "待确认：审核列表向平台展示完整联系电话，最多返回最近 200 条，待审核排在前面。",
 ] as const;
 
+/**
+ * 商品图片和详情图文的工作假设。每一条都未确认。
+ * 图片字节放在应用已经使用的 PostgreSQL 里，没有新建存储。
+ */
+export const PRODUCT_MEDIA_MAIN_MAX = 6;
+export const PRODUCT_MEDIA_DETAIL_MAX = 8;
+export const PRODUCT_MEDIA_BLOCK_MAX = 30;
+export const PRODUCT_MEDIA_PARAGRAPH_MAX = 1000;
+export const PRODUCT_MEDIA_BYTE_MAX = 512 * 1024;
+export const PRODUCT_MEDIA_NOTES = [
+  "待确认：主图不是新建商品的必填项。可以上传 1 到 6 张，多张按上传顺序轮播，本次不能拖拽排序。",
+  "待确认：单张不超过 512 KB，只接受 JPEG、PNG、WebP。",
+  "待确认：详情是基础图文混排，由文字段落和插入的详情图片组成，不是完整排版编辑器。详情图片最多 8 张。",
+  "待确认：商品名称、库存和报价仍按原有范围给平台和所属集团查看。商品图片和详情图文这次只对所属供货方返回。其他商家、平台、集团、客服和未登录用户都不能读取图片。",
+] as const;
+
 export const OTP_LIMITS = {
   codeDigits: 6,
   ttlMs: 5 * 60 * 1000,

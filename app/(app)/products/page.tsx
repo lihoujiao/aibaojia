@@ -64,6 +64,7 @@ export default function ProductsPage() {
         >
           <h2 className="font-medium">新建规格</h2>
           <p className="text-sm text-[#5c6f64]">新建后库存为 0。要增加现货，请走采购入库。</p>
+          <p className="text-sm text-[#5c6f64]">待确认：保存后打开商品，可以上传主图轮播和详情图文。主图不是必填。</p>
           <div className="grid gap-3 md:grid-cols-3">
             <Field id="product-name" label="商品" value={productName} onChange={setProductName} placeholder="例如：云南苹果" />
             <Field id="spec-name" label="规格" value={specName} onChange={setSpecName} placeholder="例如：一级果" />

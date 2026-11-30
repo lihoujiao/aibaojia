@@ -324,6 +324,30 @@ export async function migrate(db: Db = getPool()): Promise<void> {
 
     CREATE INDEX IF NOT EXISTS merchant_applications_created_idx
       ON merchant_applications (created_at DESC);
+
+    -- 待确认：商品图片字节存在现有 PostgreSQL，不另开对象存储。主图和详情图分开计数。
+    CREATE TABLE IF NOT EXISTS product_images (
+      id text PRIMARY KEY,
+      product_id text NOT NULL REFERENCES products(id),
+      merchant_id text NOT NULL REFERENCES merchants(id),
+      kind text NOT NULL CHECK (kind IN ('main', 'detail')),
+      position integer NOT NULL CHECK (position > 0),
+      content_type text NOT NULL CHECK (content_type IN ('image/jpeg', 'image/png', 'image/webp')),
+      byte_size integer NOT NULL CHECK (byte_size > 0 AND byte_size <= 524288),
+      bytes bytea NOT NULL,
+      created_at timestamptz NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS product_images_product_idx
+      ON product_images (product_id, kind, position);
+
+    -- 待确认：详情是段落和图片组成的图文，不是任意 HTML。
+    CREATE TABLE IF NOT EXISTS product_details (
+      product_id text PRIMARY KEY REFERENCES products(id),
+      merchant_id text NOT NULL REFERENCES merchants(id),
+      blocks jsonb NOT NULL,
+      updated_at timestamptz NOT NULL
+    );
   `);
   await db.query(`
     ALTER TABLE merchant_commission ADD COLUMN IF NOT EXISTS merchant_bps integer;

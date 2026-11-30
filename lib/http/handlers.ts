@@ -22,6 +22,7 @@ import {
   updateUnitRatio,
 } from "../domain";
 import { decideMerchantApplication, listMerchantApplications, submitMerchantApplication } from "../merchant-applications";
+import { deleteProductImage, getProductDetail, listProductImages, readProductImage, saveProductDetail, uploadProductImage } from "../product-media";
 import { normalizePhone, requestOtp, verifyOtp } from "../otp";
 import { parseYuanToCents, parsePercentToBps } from "../pricing";
 import {
@@ -29,6 +30,7 @@ import {
   DEDUCTION_RULE,
   DISCLAIMER,
   OVERLAP_RULE,
+  PRODUCT_MEDIA_BYTE_MAX,
   ROUNDING_RULE,
   SMS_NOTE,
   STACK_NOTE,
@@ -391,6 +393,64 @@ export async function handleListMerchantApplications(request: Request): Promise<
   const auth = await requireActor(request);
   if (!auth.ok) return auth.response;
   return fromResult(await listMerchantApplications(auth.actor));
+}
+
+export async function handleListProductImages(request: Request, productId: string): Promise<Response> {
+  const auth = await requireActor(request);
+  if (!auth.ok) return auth.response;
+  return fromResult(await listProductImages(auth.actor, productId));
+}
+
+export async function handleUploadProductImage(request: Request, productId: string): Promise<Response> {
+  const auth = await requireActor(request);
+  if (!auth.ok) return auth.response;
+  let form: FormData;
+  try {
+    form = await request.formData();
+  } catch {
+    return jsonError(400, "INVALID_INPUT", "请用表单上传图片。");
+  }
+  const file = form.get("file");
+  if (!(file instanceof File)) return jsonError(400, "INVALID_INPUT", "请选择图片文件。");
+  if (file.size <= 0 || file.size > PRODUCT_MEDIA_BYTE_MAX) return jsonError(400, "INVALID_INPUT", "待确认：单张图片不超过 512 KB。");
+  const bytes = Buffer.from(await file.arrayBuffer());
+  return fromResult(await uploadProductImage(auth.actor, productId, form.get("kind"), bytes));
+}
+
+export async function handleReadProductImage(request: Request, imageId: string): Promise<Response> {
+  const auth = await requireActor(request);
+  if (!auth.ok) return auth.response;
+  const result = await readProductImage(auth.actor, imageId);
+  if (!result.ok) return fromResult(result);
+  return new Response(new Uint8Array(result.data.bytes), {
+    status: 200,
+    headers: {
+      "content-type": result.data.contentType,
+      "content-length": String(result.data.bytes.length),
+      "cache-control": "private, no-store",
+      "x-content-type-options": "nosniff",
+    },
+  });
+}
+
+export async function handleDeleteProductImage(request: Request, imageId: string): Promise<Response> {
+  const auth = await requireActor(request);
+  if (!auth.ok) return auth.response;
+  return fromResult(await deleteProductImage(auth.actor, imageId));
+}
+
+export async function handleGetProductDetail(request: Request, productId: string): Promise<Response> {
+  const auth = await requireActor(request);
+  if (!auth.ok) return auth.response;
+  return fromResult(await getProductDetail(auth.actor, productId));
+}
+
+export async function handlePutProductDetail(request: Request, productId: string): Promise<Response> {
+  const auth = await requireActor(request);
+  if (!auth.ok) return auth.response;
+  const body = await readBody(request);
+  if (body instanceof Response) return body;
+  return fromResult(await saveProductDetail(auth.actor, productId, body.blocks));
 }
 
 export async function handleDecideMerchantApplication(request: Request, id: string): Promise<Response> {

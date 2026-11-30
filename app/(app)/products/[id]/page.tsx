@@ -2,6 +2,7 @@
 
 import { useParams } from "next/navigation";
 import Link from "next/link";
+import { ProductMediaPanel } from "@/components/product-media";
 import { useRemote } from "@/components/use-remote";
 import { formatWhen } from "@/components/format";
 import { useSession } from "@/components/session";
@@ -62,6 +63,7 @@ export default function ProductDetailPage() {
         ) : null}
         {sku.note ? <p className="mt-2 text-sm text-[#5c6f64]">{sku.note}</p> : null}
       </section>
+      <ProductMediaPanel productId={sku.productId} canManage={session.user.role === "merchant" && session.user.merchantId === sku.merchantId} />
       <section className="space-y-2 text-sm leading-6 text-[#5c6f64]">
         <p>{rules.unit}</p>
         <p>{rules.commission}</p>
