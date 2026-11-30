@@ -186,6 +186,10 @@ export function timeoutJudgeSettled(): Promise<void> {
   return latestTick;
 }
 
+export function timeoutJudgeLoopRunning(): boolean {
+  return globalState.__nativeQuoteTimeoutJudge === true;
+}
+
 export function stopTimeoutJudgeLoop(): void {
   const timer = globalState.__nativeQuoteTimeoutTimer;
   if (timer) clearInterval(timer);

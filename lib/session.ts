@@ -11,6 +11,12 @@ export function sessionCookieName(): string {
 
 export function getSessionSecret(): string {
   const fromEnv = process.env.SESSION_SECRET?.trim();
+  if (process.env.NODE_ENV === "production") {
+    if (!fromEnv || fromEnv.length < 16) {
+      throw new Error("生产环境必须注入至少 16 个字符的 SESSION_SECRET，不会写入本地文件。");
+    }
+    return fromEnv;
+  }
   if (fromEnv) {
     if (fromEnv.length < 16) {
       throw new Error("SESSION_SECRET 至少需要 16 个字符");
@@ -57,12 +63,17 @@ export function readSession(token: string, secret: string, now = Date.now()): { 
   }
 }
 
+function cookieAttributes(): string {
+  const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
+  return `HttpOnly; Path=/; SameSite=Lax${secure}`;
+}
+
 export function sessionSetCookie(token: string): string {
-  return `${COOKIE}=${token}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${Math.floor(SEVEN_DAYS_MS / 1000)}`;
+  return `${COOKIE}=${token}; ${cookieAttributes()}; Max-Age=${Math.floor(SEVEN_DAYS_MS / 1000)}`;
 }
 
 export function sessionClearCookie(): string {
-  return `${COOKIE}=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0`;
+  return `${COOKIE}=; ${cookieAttributes()}; Max-Age=0`;
 }
 
 export function readCookie(request: Request, name: string): string | null {

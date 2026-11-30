@@ -26,6 +26,9 @@ test("开发和重置只在非生产且未注入时使用本机示例库", () =>
   const resetFallback = resolveDatabaseLaunch("reset", { NODE_ENV: "development" });
   assert.equal(resetFallback.ok, true);
   if (resetFallback.ok) assert.equal(resetFallback.databaseUrl, LOCAL_DEV_DATABASE_URL);
+  const remote = resolveDatabaseLaunch("reset", { NODE_ENV: "development", DATABASE_URL: "postgres://quoteapp@remote.invalid:5432/not-local" });
+  assert.equal(remote.ok, false);
+  if (!remote.ok) assert.match(remote.message, /不会连接已注入的远端库/);
   assert.equal(allowsDemoSeed({ NODE_ENV: "production" }), false);
   assert.equal(allowsDemoSeed({ NODE_ENV: "development" }), true);
 });
@@ -43,6 +46,14 @@ test("生产环境的开发和重置命令在连接前退出", () => {
   const start = runLaunch("start", { NODE_ENV: "production" }, ["DATABASE_URL"]);
   assert.equal(start.status, 1);
   assert.match(start.stderr, /不会连接本地或示例库/);
+
+  const direct = spawnSync(process.execPath, ["node_modules/tsx/dist/cli.mjs", "scripts/reset-db.ts"], {
+    encoding: "utf8",
+    env: { ...process.env, DATABASE_URL: "postgres://quoteapp@remote.invalid:5432/not-local", NODE_ENV: "development" },
+  });
+  assert.equal(direct.status, 1);
+  assert.match(direct.stderr ?? "", /不会连接已注入的远端库/);
+  assert.equal((direct.stderr ?? "").includes("getaddrinfo"), false);
 });
 
 function runLaunch(mode: string, values: Record<string, string>, remove: string[] = []) {
