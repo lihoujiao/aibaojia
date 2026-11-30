@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { ApiError, api } from "@/components/api";
 import { fromLocalInput, toLocalInput } from "@/components/format";
@@ -11,7 +11,7 @@ import { EmptyBlock, ErrorBlock, LoadingBlock } from "@/components/states";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { PRODUCT_ENTRY_NOTES, UNIT_RULE } from "@/lib/rules";
+import { PRODUCT_ENTRY_NOTES, PRODUCT_MEDIA_MAIN_MAX, UNIT_RULE } from "@/lib/rules";
 import type { PriceBreakdown, SkuRecord } from "@/lib/types";
 
 type SkuCard = SkuRecord & { effective: PriceBreakdown | null; mainImageId: string | null };
@@ -28,14 +28,33 @@ export default function ProductsPage() {
   const [floorPriceYuan, setFloorPriceYuan] = useState("");
   const [validFrom, setValidFrom] = useState(() => toLocalInput(new Date()));
   const [validUntil, setValidUntil] = useState(() => toLocalInput(new Date(Date.now() + 7 * 86_400_000)));
+  const [mainFiles, setMainFiles] = useState<File[]>([]);
+  const [previews, setPreviews] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [savedHref, setSavedHref] = useState<string | null>(null);
+  const previewsRef = useRef<string[]>([]);
+
+  useEffect(() => {
+    return () => {
+      for (const url of previewsRef.current) URL.revokeObjectURL(url);
+    };
+  }, []);
+
+  function replaceMainFiles(files: File[]) {
+    for (const url of previewsRef.current) URL.revokeObjectURL(url);
+    const next = files.map((file) => URL.createObjectURL(file));
+    previewsRef.current = next;
+    setPreviews(next);
+    setMainFiles(files);
+  }
 
   async function createSku() {
     setSaving(true);
     setFormError(null);
+    setSavedHref(null);
     try {
-      await api("/api/skus", {
+      const created = await api<SkuRecord>("/api/skus", {
         method: "POST",
         body: JSON.stringify({
           productName,
@@ -48,11 +67,31 @@ export default function ProductsPage() {
           note: "示例商品，非真实货源",
         }),
       });
+      const failures: string[] = [];
+      if (mainFiles.length > 0 && !created.productId) {
+        failures.push("没有返回商品编号");
+      } else {
+        for (const file of mainFiles) {
+          try {
+            const form = new FormData();
+            form.set("kind", "main");
+            form.set("file", file);
+            await api(`/api/products/${created.productId}/images`, { method: "POST", body: form });
+          } catch (reason) {
+            failures.push(reason instanceof ApiError ? reason.message : "没有上传");
+          }
+        }
+      }
       setProductName("");
       setSpecName("");
       setBarcode("");
       setFloorPriceYuan("");
+      replaceMainFiles([]);
       skuQuery.reload();
+      if (failures.length > 0) {
+        setSavedHref(`/products/${created.id}`);
+        setFormError(`商品已保存。主图没有全部上传：${failures[0]}。可以打开该商品继续上传。（待确认）`);
+      }
     } catch (reason) {
       setFormError(reason instanceof ApiError ? reason.message : "没有创建");
     } finally {
@@ -81,7 +120,41 @@ export default function ProductsPage() {
               <li key={note}>{note}</li>
             ))}
           </ul>
-          <p className="text-sm text-[#5c6f64]">待确认：保存后打开商品，可以上传主图轮播和详情图文。主图不是必填。</p>
+          <p className="text-sm text-[#5c6f64]">待确认：主图可以在这里选择，商品保存成功后再上传，不是必填。详情图文仍在打开商品之后编辑。</p>
+          <div className="space-y-2">
+            <label className="block text-sm" htmlFor="create-main-images">
+              上传主图（待确认）
+            </label>
+            <input
+              id="create-main-images"
+              className="block w-full text-sm"
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              multiple
+              disabled={saving}
+              onChange={(event) => {
+                const files = event.target.files ? [...event.target.files] : [];
+                event.target.value = "";
+                if (files.length > PRODUCT_MEDIA_MAIN_MAX) {
+                  setFormError(`待确认：主图最多 ${PRODUCT_MEDIA_MAIN_MAX} 张，只接受 JPEG、PNG、WebP。`);
+                  return;
+                }
+                setFormError(null);
+                replaceMainFiles(files);
+              }}
+            />
+            {previews.length > 0 ? (
+              <div className="flex flex-wrap gap-2">
+                {previews.map((url, index) => (
+                  // 本地预览还没上传，不能走需要登录的图片地址。
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img key={url} src={url} alt={`待上传主图 ${index + 1}`} className="h-16 w-16 rounded-md object-cover" />
+                ))}
+              </div>
+            ) : (
+              <p className="text-sm text-[#5c6f64]">待确认：可选 1 到 {PRODUCT_MEDIA_MAIN_MAX} 张，单张不超过 512 KB。</p>
+            )}
+          </div>
           <div className="grid gap-3 md:grid-cols-2">
             <Field id="product-name" label="商品" value={productName} onChange={setProductName} placeholder="例如：云南苹果" />
             <Field id="spec-name" label="规格" value={specName} onChange={setSpecName} placeholder="例如：一级果" />
@@ -92,6 +165,11 @@ export default function ProductsPage() {
             <Field id="valid-until" label="报价结束（待确认）" value={validUntil} onChange={setValidUntil} placeholder="" required={false} type="datetime-local" />
           </div>
           {formError ? <p className="text-sm text-[#b42318]">{formError}</p> : null}
+          {savedHref ? (
+            <Link href={savedHref} className="inline-block text-sm text-[#146c43] underline underline-offset-2">
+              打开该商品继续上传
+            </Link>
+          ) : null}
           <Button type="submit" variant="trade" className="h-11 w-full md:w-auto" disabled={saving}>
             {saving ? "保存中…" : "保存规格"}
           </Button>

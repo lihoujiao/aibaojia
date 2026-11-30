@@ -33,6 +33,8 @@ test("条码可以不填、可以重复，也不按格式拒绝", async () => {
   assert.equal(second.status, 200);
   assert.equal(blank.status, 200);
   const firstSku = first.body.data as { id: string; barcode: string | null; productId: string };
+  assert.equal(typeof firstSku.productId, "string");
+  assert.ok(firstSku.productId);
   assert.equal(firstSku.barcode, "货-001");
   assert.equal((second.body.data as { barcode: string | null }).barcode, "货-001");
   assert.equal((blank.body.data as { barcode: string | null }).barcode, null);
