@@ -11,7 +11,7 @@ import { EmptyBlock, ErrorBlock, LoadingBlock } from "@/components/states";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { PRODUCT_ENTRY_NOTES, PRODUCT_MEDIA_MAIN_MAX, UNIT_RULE } from "@/lib/rules";
+import { CATALOG_EXCHANGE_NOTES, PRODUCT_ENTRY_NOTES, PRODUCT_MEDIA_MAIN_MAX, UNIT_RULE } from "@/lib/rules";
 import type { PriceBreakdown, SkuRecord } from "@/lib/types";
 
 type SkuCard = SkuRecord & { effective: PriceBreakdown | null; mainImageId: string | null };
@@ -33,6 +33,9 @@ export default function ProductsPage() {
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [savedHref, setSavedHref] = useState<string | null>(null);
+  const [importing, setImporting] = useState(false);
+  const [importSummary, setImportSummary] = useState<string | null>(null);
+  const [importErrors, setImportErrors] = useState<Array<{ row: number; field: string; message: string }>>([]);
   const previewsRef = useRef<string[]>([]);
 
   useEffect(() => {
@@ -99,6 +102,32 @@ export default function ProductsPage() {
     }
   }
 
+  async function importCatalog(file: File | null) {
+    if (!file) return;
+    setImporting(true);
+    setImportSummary(null);
+    setImportErrors([]);
+    try {
+      const form = new FormData();
+      form.set("file", file);
+      const result = await api<{ written: number; errors: Array<{ row: number; field: string; message: string }> }>("/api/catalog/import", {
+        method: "POST",
+        body: form,
+      });
+      setImportErrors(result.errors);
+      setImportSummary(
+        result.errors.length > 0
+          ? `待确认：有 ${result.errors.length} 行未通过，整批没有写入。`
+          : `已导入 ${result.written} 行。库存仍是 0，加货请走采购入库。`,
+      );
+      if (result.written > 0) skuQuery.reload();
+    } catch (reason) {
+      setImportSummary(reason instanceof ApiError ? reason.message : "没有导入");
+    } finally {
+      setImporting(false);
+    }
+  }
+
   return (
     <div className="space-y-4">
       <div>
@@ -106,6 +135,7 @@ export default function ProductsPage() {
         <p className="mt-1 text-sm leading-6 text-[#5c6f64]">{UNIT_RULE}</p>
       </div>
       {session.permissions.canWriteStock ? (
+        <>
         <form
           className="space-y-3 rounded-xl bg-white p-4 ring-1 ring-[#d5e3d8]"
           onSubmit={(event) => {
@@ -174,6 +204,54 @@ export default function ProductsPage() {
             {saving ? "保存中…" : "保存规格"}
           </Button>
         </form>
+        <section className="space-y-3 rounded-xl bg-white p-4 ring-1 ring-[#d5e3d8]">
+          <h2 className="font-medium">批量导入与对外报价表（待确认）</h2>
+          <ul className="list-disc space-y-1 pl-5 text-sm leading-6 text-[#5c6f64]">
+            {CATALOG_EXCHANGE_NOTES.map((note) => (
+              <li key={note}>{note}</li>
+            ))}
+          </ul>
+          <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
+            <a className="inline-flex h-11 items-center justify-center rounded-lg bg-[#146c43] px-3 text-sm text-white" href="/api/catalog/import-template?format=xlsx">
+              下载 Excel 模板
+            </a>
+            <a className="inline-flex h-11 items-center justify-center rounded-lg border border-[#d5e3d8] px-3 text-sm" href="/api/catalog/import-template?format=csv">
+              下载 CSV 模板
+            </a>
+            <a className="inline-flex h-11 items-center justify-center rounded-lg bg-[#e86a17] px-3 text-sm text-white" href="/api/catalog/quote-export?format=xlsx">
+              导出 Excel 报价表
+            </a>
+            <a className="inline-flex h-11 items-center justify-center rounded-lg border border-[#d5e3d8] px-3 text-sm" href="/api/catalog/quote-export?format=csv">
+              导出 CSV 报价表
+            </a>
+          </div>
+          <label className="block text-sm" htmlFor="catalog-import-file">
+            上传本商家导入文件
+            <input
+              id="catalog-import-file"
+              className="mt-1 block w-full text-sm"
+              type="file"
+              accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+              disabled={importing}
+              onChange={(event) => {
+                const file = event.target.files?.[0] ?? null;
+                event.target.value = "";
+                void importCatalog(file);
+              }}
+            />
+          </label>
+          {importSummary ? <p className="text-sm">{importSummary}</p> : null}
+          {importErrors.length > 0 ? (
+            <ul className="space-y-1 text-sm text-[#9a3412]">
+              {importErrors.map((item) => (
+                <li key={`${item.row}-${item.field}-${item.message}`}>
+                  第 {item.row} 行 · {item.field} · {item.message}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </section>
+        </>
       ) : (
         <p className="rounded-xl bg-white px-4 py-3 text-sm ring-1 ring-[#d5e3d8]">当前身份不能新建或修改商品。</p>
       )}

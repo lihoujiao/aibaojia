@@ -22,6 +22,20 @@ import {
   updateCommission,
   updateUnitRatio,
 } from "../domain";
+import {
+  assertUploadSize,
+  CUSTOMER_QUOTE_HEADERS,
+  customerQuoteRows,
+  customerRowsToMatrix,
+  customerSheetLeaksInternalPrice,
+  IMPORT_HEADERS,
+  importMerchantCatalog,
+  matrixToXlsx,
+  parseCsv,
+  templateNote,
+  toCsv,
+  xlsxToMatrix,
+} from "../catalog-exchange";
 import { decideMerchantApplication, listMerchantApplications, submitMerchantApplication } from "../merchant-applications";
 import { deleteProductImage, getProductDetail, listProductImages, readProductImage, saveProductDetail, uploadProductImage } from "../product-media";
 import { normalizePhone, requestOtp, verifyOtp } from "../otp";
@@ -543,6 +557,81 @@ export async function handleUpdateUnit(request: Request, unitId: string): Promis
   const body = await readBody(request);
   if (body instanceof Response) return body;
   return fromResult(await updateUnitRatio(auth.actor, unitId, Number(body.numerator), Number(body.denominator)));
+}
+
+function merchantOnly(actor: { role: string }): Response | null {
+  if (actor.role === "merchant") return null;
+  return jsonError(403, "FORBIDDEN", "待确认：本次只有供货方可以导入或导出自己的商品，集团代导不开放。");
+}
+
+function attachment(body: BodyInit, contentType: string, filename: string): Response {
+  const ascii = filename.replace(/[^\x20-\x7E]/g, "_");
+  return new Response(body, {
+    headers: {
+      "content-type": contentType,
+      "content-disposition": `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(filename)}`,
+      "cache-control": "private, no-store",
+    },
+  });
+}
+
+export async function handleImportTemplate(request: Request): Promise<Response> {
+  const auth = await requireActor(request);
+  if (!auth.ok) return auth.response;
+  const denied = merchantOnly(auth.actor);
+  if (denied) return denied;
+  const format = new URL(request.url).searchParams.get("format");
+  if (format === "csv") {
+    return attachment(toCsv(IMPORT_HEADERS, []), "text/csv; charset=utf-8", "商品导入模板.csv");
+  }
+  if (format === "xlsx") {
+    const bytes = await matrixToXlsx("商品", IMPORT_HEADERS, [], templateNote());
+    return attachment(new Uint8Array(bytes), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "商品导入模板.xlsx");
+  }
+  return jsonError(400, "INVALID_INPUT", "请选择 csv 或 xlsx。");
+}
+
+export async function handleImportCatalog(request: Request): Promise<Response> {
+  const auth = await requireActor(request);
+  if (!auth.ok) return auth.response;
+  const denied = merchantOnly(auth.actor);
+  if (denied) return denied;
+  let form: FormData;
+  try {
+    form = await request.formData();
+  } catch {
+    return jsonError(400, "INVALID_INPUT", "请用表单上传文件。");
+  }
+  const file = form.get("file");
+  if (!(file instanceof File)) return jsonError(400, "INVALID_INPUT", "请选择 CSV 或 Excel 文件。");
+  const bytes = Buffer.from(await file.arrayBuffer());
+  const sizeError = assertUploadSize(bytes.length);
+  if (sizeError) return jsonError(400, "INVALID_INPUT", sizeError);
+  const name = file.name.toLowerCase();
+  const matrix = name.endsWith(".csv") || file.type.includes("csv") ? parseCsv(bytes.toString("utf8")) : await xlsxToMatrix(bytes);
+  const result = await importMerchantCatalog(auth.actor, matrix);
+  return jsonOk(result);
+}
+
+export async function handleQuoteExport(request: Request): Promise<Response> {
+  const auth = await requireActor(request);
+  if (!auth.ok) return auth.response;
+  const denied = merchantOnly(auth.actor);
+  if (denied) return denied;
+  const format = new URL(request.url).searchParams.get("format");
+  const quoted = await customerQuoteRows(auth.actor);
+  if (!quoted.ok) return jsonError(quoted.status, "FORBIDDEN", quoted.message);
+  const matrix = customerRowsToMatrix(quoted.rows);
+  const leaks = customerSheetLeaksInternalPrice(CUSTOMER_QUOTE_HEADERS, matrix);
+  if (leaks.length > 0) return jsonError(500, "EXPORT_UNSAFE", "对外报价表包含了不该出现的价格字段。");
+  if (format === "csv") {
+    return attachment(toCsv(CUSTOMER_QUOTE_HEADERS, matrix), "text/csv; charset=utf-8", "对外报价表.csv");
+  }
+  if (format === "xlsx") {
+    const bytes = await matrixToXlsx("报价表", CUSTOMER_QUOTE_HEADERS, matrix);
+    return attachment(new Uint8Array(bytes), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "对外报价表.xlsx");
+  }
+  return jsonError(400, "INVALID_INPUT", "请选择 csv 或 xlsx。");
 }
 
 export async function handleRules(request: Request): Promise<Response> {
