@@ -1,14 +1,17 @@
 /**
  * 商家批量导入与对外报价表导出。
- * 已确认：对外表只出平台价；过期价不当作当前有效价；只处理本商家；导入不直接改库存。
- * 失败是否整批回滚、有效期格式、图片与类目是否入表，都仍是待确认，这里的取舍写在 CATALOG_EXCHANGE_NOTES。
+ * 已确认：导入表头、归属商家、http(s) 主图链接；对外表只出平台价；过期价不当作当前有效价；只处理本商家；导入不直接改库存。
+ * 佣金比例有值时无法按商品落库，整店佣金也不在导入里改写。其余未锁定的取舍写在 CATALOG_EXCHANGE_NOTES。
  */
 import { randomBytes } from "node:crypto";
+import { lookup } from "node:dns/promises";
+import { isIP } from "node:net";
 import ExcelJS from "exceljs";
 import { exec, getPool, one, transaction } from "./db";
 import { listSkus } from "./domain";
 import { parseYuanToCents } from "./pricing";
-import { CATALOG_EXCHANGE_NOTES } from "./rules";
+import { sniffImage } from "./product-media";
+import { CATALOG_EXCHANGE_NOTES, PRODUCT_MEDIA_BYTE_MAX, PRODUCT_MEDIA_MAIN_MAX } from "./rules";
 import type { Actor } from "./types";
 
 export type ImportError = { row: number; field: string; message: string };
@@ -30,7 +33,13 @@ export type CustomerQuoteRow = {
   报价结束: string;
 };
 
-export const IMPORT_HEADERS = ["商品名称", "规格", "单位", "条码", "底价（元）", "报价开始", "报价结束"] as const;
+export const IMPORT_HEADERS = ["归属商家", "商品名称", "商品图片", "规格", "单位", "条码", "底价", "佣金比例", "报价开始", "报价结束"] as const;
+
+export type CatalogImageSource = (url: string) => Promise<Buffer>;
+
+const IMAGE_LINK_MESSAGE = "商品图片只接受 http 或 https 链接，不支持 file:// 或表格里的嵌入图片。";
+const IMAGE_PRIVATE_MESSAGE = "商品图片链接不能指向本机或内网地址。";
+const COMMISSION_CELL_MESSAGE = "待确认：佣金比例目前只按整店保存。导入不能按这一行另存，也不会改写本店已有佣金。请清空这一格后再导入。";
 
 export const CUSTOMER_QUOTE_HEADERS = ["商品标识", "规格", "单位", "图片", "平台价", "可售状态", "报价开始", "报价结束"] as const;
 
@@ -39,6 +48,8 @@ const CUSTOMER_FORBIDDEN = ["底价", "供货价", "佣金比例", "佣金", "�
 const TEXT_MAX = 80;
 const FILE_BYTE_MAX = 2 * 1024 * 1024;
 const ROW_MAX = 500;
+
+type PlannedImage = { contentType: "image/jpeg" | "image/png" | "image/webp"; bytes: Buffer };
 
 type PlannedRow = {
   row: number;
@@ -49,6 +60,9 @@ type PlannedRow = {
   floorCents: number | null;
   from: Date | null;
   until: Date | null;
+  imageUrls: string[];
+  imageField: string;
+  images: PlannedImage[];
 };
 
 function nid(prefix: string): string {
@@ -113,9 +127,11 @@ function headerKey(label: string): string | null {
     开始: "from",
     报价结束: "until",
     结束: "until",
+    归属商家: "merchant",
     商家: "merchant",
     商家名称: "merchant",
     库存: "stock",
+    商品图片: "image",
     图片: "image",
     类目: "category",
     品牌: "brand",
@@ -124,7 +140,7 @@ function headerKey(label: string): string | null {
     采购成本: "cost",
     成本: "cost",
     佣金: "commission",
-    佣金比例: "commission",
+    佣金比例: "commissionRate",
     平台价: "platform",
     商品状态: "status",
     状态: "status",
@@ -212,6 +228,147 @@ function csvCell(value: string): string {
   return value;
 }
 
+function isPrivateIp(ip: string): boolean {
+  const mapped = ip.startsWith("::ffff:") ? ip.slice(7) : ip;
+  if (isIP(mapped) === 4) {
+    const [a, b] = mapped.split(".").map(Number);
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  const lower = ip.toLowerCase();
+  if (lower === "::" || lower === "::1") return true;
+  if (lower.startsWith("fe80:") || lower.startsWith("fc") || lower.startsWith("fd") || lower.startsWith("ff")) return true;
+  return false;
+}
+
+function publicImageUrl(raw: string): URL | string {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return IMAGE_LINK_MESSAGE;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return IMAGE_LINK_MESSAGE;
+  if (url.username || url.password) return IMAGE_LINK_MESSAGE;
+  if (!url.hostname) return IMAGE_LINK_MESSAGE;
+  if (isIP(url.hostname) && isPrivateIp(url.hostname)) return IMAGE_PRIVATE_MESSAGE;
+  return url;
+}
+
+export function splitImageLinks(input: string): { urls: string[] } | { error: string } {
+  const text = input.trim();
+  if (!text) return { urls: [] };
+  const parts = text.split(/[;,；，]/).map((part) => part.trim()).filter((part) => part.length > 0);
+  if (parts.length > PRODUCT_MEDIA_MAIN_MAX) return { error: `主图最多 ${PRODUCT_MEDIA_MAIN_MAX} 张。` };
+  const urls: string[] = [];
+  for (const part of parts) {
+    const checked = publicImageUrl(part);
+    if (typeof checked === "string") return { error: checked };
+    urls.push(checked.toString());
+  }
+  return { urls };
+}
+
+async function assertPublicHost(url: URL): Promise<void> {
+  if (isIP(url.hostname)) {
+    if (isPrivateIp(url.hostname)) throw new Error(IMAGE_PRIVATE_MESSAGE);
+    return;
+  }
+  let records: Array<{ address: string }>;
+  try {
+    records = await lookup(url.hostname, { all: true, verbatim: true });
+  } catch {
+    throw new Error("商品图片抓取失败。");
+  }
+  if (records.length === 0 || records.some((record) => isPrivateIp(record.address))) throw new Error(IMAGE_PRIVATE_MESSAGE);
+}
+
+async function readLimitedBody(response: Response): Promise<Buffer> {
+  const declared = Number(response.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > PRODUCT_MEDIA_BYTE_MAX) throw new Error("单张图片不超过 512 KB。");
+  if (!response.body) throw new Error("商品图片抓取失败。");
+  const reader = response.body.getReader();
+  const chunks: Buffer[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const step = await reader.read();
+      if (step.done) break;
+      total += step.value.byteLength;
+      if (total > PRODUCT_MEDIA_BYTE_MAX) throw new Error("单张图片不超过 512 KB。");
+      chunks.push(Buffer.from(step.value));
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  if (total <= 0) throw new Error("商品图片抓取失败。");
+  return Buffer.concat(chunks);
+}
+
+export async function fetchCatalogImageBytes(raw: string): Promise<Buffer> {
+  let current = publicImageUrl(raw);
+  if (typeof current === "string") throw new Error(current);
+  for (let hop = 0; hop <= 3; hop += 1) {
+    await assertPublicHost(current);
+    let response: Response;
+    try {
+      response = await fetch(current, {
+        redirect: "manual",
+        signal: AbortSignal.timeout(8000),
+        headers: { accept: "image/jpeg,image/png,image/webp,*/*" },
+      });
+    } catch (error) {
+      if (error instanceof Error && (error.message === IMAGE_PRIVATE_MESSAGE || error.message.startsWith("商品图片") || error.message.startsWith("单张"))) {
+        throw error;
+      }
+      throw new Error("商品图片抓取失败。");
+    }
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get("location");
+      await response.body?.cancel();
+      if (!location || hop === 3) throw new Error("商品图片抓取失败。");
+      const next = publicImageUrl(new URL(location, current).toString());
+      if (typeof next === "string") throw new Error(next);
+      current = next;
+      continue;
+    }
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error("商品图片抓取失败。");
+    }
+    return readLimitedBody(response);
+  }
+  throw new Error("商品图片抓取失败。");
+}
+
+async function loadRowImages(urls: string[], loadImage: CatalogImageSource): Promise<{ images: PlannedImage[] } | { error: string }> {
+  const images: PlannedImage[] = [];
+  for (const url of urls) {
+    let bytes: Buffer;
+    try {
+      bytes = await loadImage(url);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "";
+      if (message.startsWith("商品图片") || message.startsWith("单张") || message.startsWith("只接受") || message.startsWith("主图")) {
+        return { error: message };
+      }
+      return { error: "商品图片抓取失败。" };
+    }
+    if (!Buffer.isBuffer(bytes) || bytes.length <= 0 || bytes.length > PRODUCT_MEDIA_BYTE_MAX) {
+      return { error: "单张图片不超过 512 KB。" };
+    }
+    const contentType = sniffImage(bytes);
+    if (!contentType) return { error: "只接受 JPEG、PNG、WebP。" };
+    images.push({ contentType, bytes });
+  }
+  return { images };
+}
+
 export function customerSheetLeaksInternalPrice(headers: readonly string[], rows: string[][]): string[] {
   const hits: string[] = [];
   for (const header of headers) {
@@ -255,12 +412,11 @@ function planRows(actor: Actor, matrix: string[][]): { planned: PlannedRow[]; er
     };
     const blocked: Array<[string, string, string]> = [
       ["stock", "库存", "待确认：导入不直接改库存，也不会生成入库单。请删掉库存值，到货后走采购入库。"],
-      ["image", "图片", "待确认：主图导入方式尚未确认。本次不从文件写入图片，请在商品页补传。"],
       ["category", "类目", "待确认：类目还不是正式字段，本次不写入。"],
       ["brand", "品牌", "待确认：品牌还不是正式字段，本次不写入。"],
       ["supply", "供货价", "供货价、进货价不作为底价导入，本次不写入。"],
       ["cost", "成本", "成本不作为底价导入，本次不写入。"],
-      ["commission", "佣金", "佣金不从文件导入。平台价按底价加已有佣金计算，不另存可改写标价。"],
+      ["commission", "佣金", COMMISSION_CELL_MESSAGE],
       ["platform", "平台价", "平台价不另存一份可改写标价。请填写底价和报价起止时间。"],
       ["status", "商品状态", "待确认：商品三态和上下架尚未接入，本次不导入，也不按这些值筛选。"],
     ];
@@ -271,9 +427,23 @@ function planRows(actor: Actor, matrix: string[][]): { planned: PlannedRow[]; er
         blockedRow = true;
       }
     }
+    const commissionHeader = find("commissionRate");
+    const commissionText = read("commissionRate");
+    if (commissionText) {
+      errors.push({ row: rowNumber, field: commissionHeader?.label || "佣金比例", message: COMMISSION_CELL_MESSAGE });
+      blockedRow = true;
+    }
     const merchant = read("merchant");
+    const merchantField = find("merchant")?.label || "归属商家";
     if (merchant && merchant !== actor.merchantName && merchant !== actor.merchantId) {
-      errors.push({ row: rowNumber, field: "商家", message: "不能导入其他商家的数据。" });
+      errors.push({ row: rowNumber, field: merchantField, message: "不能导入其他商家的数据。" });
+      blockedRow = true;
+    }
+    const imageField = find("image")?.label || "商品图片";
+    const linked = splitImageLinks(read("image"));
+    const imageUrls = "urls" in linked ? linked.urls : [];
+    if ("error" in linked) {
+      errors.push({ row: rowNumber, field: imageField, message: linked.error });
       blockedRow = true;
     }
     const name = cleanText(read("name"), "商品名称", rowNumber, errors);
@@ -297,7 +467,7 @@ function planRows(actor: Actor, matrix: string[][]): { planned: PlannedRow[]; er
     if (floorText) {
       floorCents = parseYuanToCents(floorText);
       if (floorCents === null) {
-        errors.push({ row: rowNumber, field: "底价（元）", message: "底价需为非负金额，最多两位小数。" });
+        errors.push({ row: rowNumber, field: "底价", message: "底价需为非负金额，最多两位小数。" });
       }
       if (!fromText || !untilText) {
         errors.push({
@@ -315,16 +485,16 @@ function planRows(actor: Actor, matrix: string[][]): { planned: PlannedRow[]; er
         }
       }
     } else if (fromText || untilText) {
-      errors.push({ row: rowNumber, field: "底价（元）", message: "写了报价时间但没有底价。本次不会单独保存一段时间。" });
+      errors.push({ row: rowNumber, field: "底价", message: "写了报价时间但没有底价。本次不会单独保存一段时间。" });
     }
     if (!blockedRow && name && spec && unit && (floorText === "" || (floorCents !== null && from && until && until > from))) {
-      planned.push({ row: rowNumber, name, spec, unit, barcode, floorCents, from, until });
+      planned.push({ row: rowNumber, name, spec, unit, barcode, floorCents, from, until, imageUrls, imageField, images: [] });
     }
   }
   return { planned, errors };
 }
 
-export async function importMerchantCatalog(actor: Actor, matrix: string[][]): Promise<ImportResult> {
+export async function importMerchantCatalog(actor: Actor, matrix: string[][], loadImage: CatalogImageSource = fetchCatalogImageBytes): Promise<ImportResult> {
   if (actor.role !== "merchant" || !actor.merchantId) {
     return {
       written: 0,
@@ -339,6 +509,13 @@ export async function importMerchantCatalog(actor: Actor, matrix: string[][]): P
     }
     return { written: 0, errors, notes: CATALOG_EXCHANGE_NOTES };
   }
+  const imageErrors: ImportError[] = [];
+  for (const item of planned) {
+    const loaded = await loadRowImages(item.imageUrls, loadImage);
+    if ("error" in loaded) imageErrors.push({ row: item.row, field: item.imageField, message: loaded.error });
+    else item.images = loaded.images;
+  }
+  if (imageErrors.length > 0) return { written: 0, errors: imageErrors, notes: CATALOG_EXCHANGE_NOTES };
   await transaction(async (client) => {
     for (const item of planned) {
       const productId = nid("prd");
@@ -361,6 +538,15 @@ export async function importMerchantCatalog(actor: Actor, matrix: string[][]): P
         [skuId, productId, actor.merchantId, item.spec],
       );
       await exec(client, "INSERT INTO inventory (sku_id, on_hand_base, reserved_base) VALUES ($1, 0, 0)", [skuId]);
+      for (let index = 0; index < item.images.length; index += 1) {
+        const image = item.images[index];
+        await exec(
+          client,
+          `INSERT INTO product_images (id, product_id, merchant_id, kind, position, content_type, byte_size, bytes, created_at)
+           VALUES ($1, $2, $3, 'main', $4, $5, $6, $7, NOW())`,
+          [nid("img"), productId, actor.merchantId, index + 1, image.contentType, image.bytes.length, image.bytes],
+        );
+      }
       if (item.floorCents !== null && item.from && item.until) {
         await exec(
           client,
