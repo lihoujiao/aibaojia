@@ -17,7 +17,7 @@ type ImageMeta = {
 
 type DetailBlock = { type: "paragraph"; text: string } | { type: "image"; imageId: string };
 
-function PrivateImage({ id, alt }: { id: string; alt: string }) {
+function PrivateImage({ id, alt, compact = false }: { id: string; alt: string; compact?: boolean }) {
   const [url, setUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
 
@@ -43,12 +43,20 @@ function PrivateImage({ id, alt }: { id: string; alt: string }) {
     };
   }, [id]);
 
-  if (failed) return <p className="text-sm text-[#9a3412]">这张图片没有显示出来。</p>;
-  if (!url) return <p className="text-sm text-[#5c6f64]">正在读取图片…</p>;
+  if (failed) return <span className={compact ? "text-[10px] text-[#9a3412]" : "text-sm text-[#9a3412]"}>未显示</span>;
+  if (!url) return <span className={compact ? "text-[10px] text-[#5c6f64]" : "text-sm text-[#5c6f64]"}>{compact ? "…" : "正在读取图片…"}</span>;
   return (
     // 登录态图片不能走公开图片优化，浏览器只展示本次读取到的内容。
     // eslint-disable-next-line @next/next/no-img-element
-    <img src={url} alt={alt} className="max-h-80 w-full object-contain" />
+    <img src={url} alt={alt} className={compact ? "h-full w-full object-cover" : "max-h-80 w-full object-contain"} />
+  );
+}
+
+export function ProductThumb({ imageId, alt }: { imageId: string | null; alt: string }) {
+  return (
+    <span className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-md bg-[#e7f2eb] text-[10px] text-[#5c6f64]">
+      {imageId ? <PrivateImage id={imageId} alt={alt} compact /> : "无图"}
+    </span>
   );
 }
 

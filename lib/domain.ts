@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { convertToBase, parsePositiveInt } from "./convert";
 import { type Db, exec, getPool, one, query, transaction } from "./db";
 import { breakdown, commissionCents, platformPriceCents } from "./pricing";
-import { COMMISSION_RULE, DEFAULT_COMMISSION_BPS, OVERLAP_RULE, ROUNDING_RULE } from "./rules";
+import { COMMISSION_RULE, DEFAULT_COMMISSION_BPS, OVERLAP_RULE, PRODUCT_BARCODE_MAX, ROUNDING_RULE } from "./rules";
 import { normalizePayment, parseAnnualPercent, recordShipmentBatch, samePayment, type PaymentInput, type PaymentSnapshot } from "./payments";
 import { applyReservationRelease } from "./timeout-judge";
 import type { Actor, Err, PriceBreakdown, QuoteStatus, QuoteView, Result, Role, SkuRecord } from "./types";
@@ -103,6 +103,7 @@ async function mapSku(db: Db, row: {
   merchant_name: string;
   group_id: string | null;
   product_name: string;
+  barcode: string | null;
   spec_name: string;
   on_hand_base: number;
   reserved_base: number;
@@ -119,6 +120,7 @@ async function mapSku(db: Db, row: {
     merchantName: row.merchant_name,
     groupId: row.group_id,
     productName: row.product_name,
+    barcode: row.barcode,
     specName: row.spec_name,
     baseUnitLabel: baseLabel,
     unitLabel: baseLabel,
@@ -142,7 +144,7 @@ async function authorizeSku(actor: Actor, skuId: string, mode: "read" | "write")
   if (actor.role === "customer_service") return fail("FORBIDDEN", "客服不默认全库，当前账号不能查看商品、库存或底价。", 403);
   const row = await one<Parameters<typeof mapSku>[1]>(
     getPool(),
-    `SELECT s.id, s.product_id, s.merchant_id, m.name AS merchant_name, m.group_id, p.name AS product_name,
+    `SELECT s.id, s.product_id, s.merchant_id, m.name AS merchant_name, m.group_id, p.name AS product_name, p.barcode,
             s.spec_name, i.on_hand_base, i.reserved_base, s.created_at, s.note
      FROM skus s
      JOIN products p ON p.id = s.product_id
@@ -164,20 +166,37 @@ async function authorizeSku(actor: Actor, skuId: string, mode: "read" | "write")
   return { ok: true, data: sku };
 }
 
+function cleanBarcode(value: unknown): Result<string | null> {
+  if (value == null) return { ok: true, data: null };
+  if (typeof value !== "string") return fail("INVALID_INPUT", "待确认：条码可以不填，这里不接受非文字。", 400);
+  const trimmed = value.trim();
+  if (!trimmed) return { ok: true, data: null };
+  if ([...trimmed].length > PRODUCT_BARCODE_MAX) {
+    return fail("INVALID_INPUT", `待确认：条码暂按最多 ${PRODUCT_BARCODE_MAX} 个字符保存，不校验格式，也不要求唯一。`, 400);
+  }
+  for (let index = 0; index < trimmed.length; index += 1) {
+    const code = trimmed.charCodeAt(index);
+    if (code <= 31 || code === 127) return fail("INVALID_INPUT", "待确认：条码可以不填，但不能包含换行或控制字符。", 400);
+  }
+  return { ok: true, data: trimmed };
+}
+
 export async function createProduct(
   actor: Actor,
-  input: { name: string; baseUnitLabel: string; note?: string | null; units?: Array<{ label: string; numerator: number; denominator: number }> },
+  input: { name: string; baseUnitLabel: string; barcode?: unknown; note?: string | null; units?: Array<{ label: string; numerator: number; denominator: number }> },
 ): Promise<Result<{ productId: string }>> {
   if (actor.role !== "merchant" || !actor.merchantId) return fail("FORBIDDEN", "只有供货商家可以新建自己的商品。", 403);
   if (!input.name.trim() || !input.baseUnitLabel.trim()) return fail("INVALID_INPUT", "请填写商品名和基准单位。", 400);
+  const barcode = cleanBarcode(input.barcode);
+  if (!barcode.ok) return barcode;
   const productId = nid("prd");
   const baseId = nid("unit");
   try {
     await transaction(async (client) => {
       await exec(
         client,
-        "INSERT INTO products (id, merchant_id, name, note, created_at) VALUES ($1, $2, $3, $4, NOW())",
-        [productId, actor.merchantId, input.name.trim(), input.note ?? null],
+        "INSERT INTO products (id, merchant_id, name, barcode, note, created_at) VALUES ($1, $2, $3, $4, $5, NOW())",
+        [productId, actor.merchantId, input.name.trim(), barcode.data, input.note ?? null],
       );
       await exec(
         client,
@@ -247,6 +266,42 @@ export async function createSku(actor: Actor, input: { productId: string; specNa
     await exec(client, "INSERT INTO inventory (sku_id, on_hand_base, reserved_base) VALUES ($1, 0, 0)", [id]);
   });
   return authorizeSku(actor, id, "read");
+}
+
+export async function updateSkuEntry(
+  actor: Actor,
+  skuId: string,
+  input: { productName: string; specName: string; unitLabel: string; barcode: unknown },
+): Promise<Result<SkuRecord>> {
+  const allowed = await authorizeSku(actor, skuId, "write");
+  if (!allowed.ok) return allowed;
+  const name = input.productName.trim();
+  const specName = input.specName.trim();
+  const unitLabel = input.unitLabel.trim();
+  if (!name || !specName || !unitLabel) return fail("INVALID_INPUT", "请填写商品名、规格和单位。", 400);
+  const barcode = cleanBarcode(input.barcode);
+  if (!barcode.ok) return barcode;
+  const base = allowed.data.units.find((unit) => unit.isBase);
+  if (!base) return fail("NOT_FOUND", "没有基准单位。", 404);
+  try {
+    await transaction(async (client) => {
+      await exec(client, "UPDATE products SET name = $2, barcode = $3 WHERE id = $1 AND merchant_id = $4", [
+        allowed.data.productId,
+        name,
+        barcode.data,
+        actor.merchantId,
+      ]);
+      await exec(client, "UPDATE skus SET spec_name = $2 WHERE id = $1 AND merchant_id = $3", [skuId, specName, actor.merchantId]);
+      if (unitLabel !== base.unitLabel) {
+        await exec(client, "UPDATE product_units SET unit_label = $2 WHERE id = $1", [base.id, unitLabel]);
+      }
+    });
+  } catch (error) {
+    const code = typeof error === "object" && error !== null && "code" in error ? (error as { code?: string }).code : "";
+    if (code === "23505") return fail("INVALID_INPUT", "这个商品已经有相同的单位名称。", 400);
+    throw error;
+  }
+  return authorizeSku(actor, skuId, "read");
 }
 
 async function roundingMode(): Promise<string> {
@@ -392,12 +447,12 @@ export async function createQuote(
   return { ok: true, data: created };
 }
 
-export async function listSkus(actor: Actor): Promise<Result<{ skus: Array<SkuRecord & { effective: PriceBreakdown | null }> }>> {
+export async function listSkus(actor: Actor): Promise<Result<{ skus: Array<SkuRecord & { effective: PriceBreakdown | null; mainImageId: string | null }> }>> {
   const where = scope(actor, "s.merchant_id", "m.group_id");
   if (!where.ok) return where;
   const rows = await query<Parameters<typeof mapSku>[1]>(
     getPool(),
-    `SELECT s.id, s.product_id, s.merchant_id, m.name AS merchant_name, m.group_id, p.name AS product_name,
+    `SELECT s.id, s.product_id, s.merchant_id, m.name AS merchant_name, m.group_id, p.name AS product_name, p.barcode,
             s.spec_name, i.on_hand_base, i.reserved_base, s.created_at, s.note
      FROM skus s
      JOIN products p ON p.id = s.product_id
@@ -407,12 +462,29 @@ export async function listSkus(actor: Actor): Promise<Result<{ skus: Array<SkuRe
      ORDER BY m.name, p.name, s.spec_name`,
     where.data.params,
   );
+  // 待确认：列表缩略图编号只发给所属供货方，平台和集团仍看商品但拿不到图片。
+  const mainImageId = new Map<string, string>();
+  if (actor.role === "merchant" && actor.merchantId) {
+    const covers = await query<{ id: string; product_id: string }>(
+      getPool(),
+      `SELECT DISTINCT ON (product_id) id, product_id
+       FROM product_images
+       WHERE kind = 'main' AND merchant_id = $1
+       ORDER BY product_id, position, created_at`,
+      [actor.merchantId],
+    );
+    for (const cover of covers) mainImageId.set(cover.product_id, cover.id);
+  }
   const skus = [];
   for (const row of rows) {
     const sku = await mapSku(getPool(), row);
     const quote = await effectiveQuote(getPool(), sku.id);
     const rate = await commissionOf(getPool(), sku.merchantId);
-    skus.push({ ...sku, effective: quote ? breakdown(quote.id, quote.floor_price_cents, rate.bps) : null });
+    skus.push({
+      ...sku,
+      effective: quote ? breakdown(quote.id, quote.floor_price_cents, rate.bps) : null,
+      mainImageId: actor.role === "merchant" ? mainImageId.get(sku.productId) ?? null : null,
+    });
   }
   return { ok: true, data: { skus } };
 }

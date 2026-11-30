@@ -6,6 +6,7 @@ import {
   createProduct,
   createQuote,
   createSku,
+  updateSkuEntry,
   getActorById,
   getActorByPhone,
   getCommission,
@@ -201,16 +202,69 @@ export async function handleCreateSku(request: Request): Promise<Response> {
   const specName = String(body.specName ?? "");
   const baseUnitLabel = String(body.baseUnitLabel ?? body.unitLabel ?? "");
   const extraLabel = typeof body.extraUnitLabel === "string" ? body.extraUnitLabel.trim() : "";
+  const quote = optionalEntryQuote(body);
+  if (!quote.ok) return quote.response;
   const product = await createProduct(auth.actor, {
     name,
     baseUnitLabel,
+    barcode: body.barcode,
     note: typeof body.note === "string" ? body.note : "示例商品，非真实货源",
     units: extraLabel
       ? [{ label: extraLabel, numerator: Number(body.extraNumerator), denominator: Number(body.extraDenominator) }]
       : [],
   });
   if (!product.ok) return fromResult(product);
-  return fromResult(await createSku(auth.actor, { productId: product.data.productId, specName, note: "示例规格" }));
+  const sku = await createSku(auth.actor, { productId: product.data.productId, specName, note: "示例规格" });
+  if (!sku.ok || !quote.quote) return fromResult(sku);
+  const created = await createQuote(auth.actor, {
+    skuId: sku.data.id,
+    floorPriceCents: quote.quote.cents,
+    validFrom: quote.quote.from,
+    validUntil: quote.quote.until,
+    note: "待确认：从商品页新增的报价",
+  });
+  if (!created.ok) return fromResult(created);
+  return fromResult(sku);
+}
+
+function optionalEntryQuote(body: Record<string, unknown>): { ok: true; quote: { cents: number; from: string; until: string } | null } | { ok: false; response: Response } {
+  const raw = body.floorPriceYuan;
+  if (raw == null || (typeof raw === "string" && raw.trim() === "")) return { ok: true, quote: null };
+  const cents = parseYuanToCents(raw);
+  const from = typeof body.validFrom === "string" ? body.validFrom : "";
+  const until = typeof body.validUntil === "string" ? body.validUntil : "";
+  if (cents === null) return { ok: false, response: jsonError(400, "INVALID_INPUT", "底价需为非负金额，最多两位小数。") };
+  const start = new Date(from);
+  const end = new Date(until);
+  if (!from || !until || Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end <= start) {
+    return { ok: false, response: jsonError(400, "INVALID_INPUT", "待确认：填写底价时，结束时间必须晚于开始时间。不填底价则不会产生报价。") };
+  }
+  return { ok: true, quote: { cents, from: start.toISOString(), until: end.toISOString() } };
+}
+
+export async function handleUpdateSku(request: Request, skuId: string): Promise<Response> {
+  const auth = await requireActor(request);
+  if (!auth.ok) return auth.response;
+  const body = await readBody(request);
+  if (body instanceof Response) return body;
+  const quote = optionalEntryQuote(body);
+  if (!quote.ok) return quote.response;
+  const updated = await updateSkuEntry(auth.actor, skuId, {
+    productName: String(body.productName ?? ""),
+    specName: String(body.specName ?? ""),
+    unitLabel: String(body.unitLabel ?? body.baseUnitLabel ?? ""),
+    barcode: body.barcode,
+  });
+  if (!updated.ok || !quote.quote) return fromResult(updated);
+  const created = await createQuote(auth.actor, {
+    skuId,
+    floorPriceCents: quote.quote.cents,
+    validFrom: quote.quote.from,
+    validUntil: quote.quote.until,
+    note: "待确认：从商品页新增的报价",
+  });
+  if (!created.ok) return fromResult(created);
+  return fromResult(updated);
 }
 
 export async function handleGetSku(request: Request, skuId: string): Promise<Response> {

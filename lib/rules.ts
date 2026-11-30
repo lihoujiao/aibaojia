@@ -91,6 +91,15 @@ export const PRODUCT_MEDIA_DETAIL_MAX = 8;
 export const PRODUCT_MEDIA_BLOCK_MAX = 30;
 export const PRODUCT_MEDIA_PARAGRAPH_MAX = 1000;
 export const PRODUCT_MEDIA_BYTE_MAX = 512 * 1024;
+/** 商品录入页的工作假设。条码和「在商品页记底价」都未确认。 */
+export const PRODUCT_BARCODE_MAX = 64;
+export const PRODUCT_ENTRY_NOTES = [
+  "待确认：条码可以不填，不校验格式，也不要求唯一。暂按最多 64 个字符保存。",
+  "待确认：在商品页填写底价并写上开始和结束时间，会按现有报价规则新增一条报价，不改写已有报价。不填底价就不会产生报价。",
+  "待确认：商品页预填的开始和结束时间只是方便填写，不是已确认的默认报价时长。有效平台价和佣金仍只看当前有效报价。",
+  "待确认：列表小图只对所属供货方显示。宽屏和窄屏都用现有商品卡片，不另做收银表格。",
+] as const;
+
 export const PRODUCT_MEDIA_NOTES = [
   "待确认：主图不是新建商品的必填项。可以上传 1 到 6 张，多张按上传顺序轮播，本次不能拖拽排序。",
   "待确认：单张不超过 512 KB，只接受 JPEG、PNG、WebP。",

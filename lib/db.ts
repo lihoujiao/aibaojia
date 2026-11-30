@@ -350,6 +350,8 @@ export async function migrate(db: Db = getPool()): Promise<void> {
     );
   `);
   await db.query(`
+    -- 待确认：条码可空，不要求唯一，也不校验格式。
+    ALTER TABLE products ADD COLUMN IF NOT EXISTS barcode text;
     ALTER TABLE merchant_commission ADD COLUMN IF NOT EXISTS merchant_bps integer;
     ALTER TABLE merchant_commission ADD COLUMN IF NOT EXISTS platform_bps integer;
     ALTER TABLE merchant_commission ADD COLUMN IF NOT EXISTS merchant_updated_by text;

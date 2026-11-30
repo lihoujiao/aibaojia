@@ -28,6 +28,7 @@ export type SkuRecord = {
   merchantName: string;
   groupId: string | null;
   productName: string;
+  barcode: string | null;
   specName: string;
   baseUnitLabel: string;
   unitLabel: string;
